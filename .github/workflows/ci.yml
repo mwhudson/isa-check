@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y meson ninja-build shellcheck
+      - name: Configure
+        run: meson setup build --prefix=/usr
+      - name: Build
+        run: meson compile -C build
+      - name: Test
+        run: meson test -C build --print-errorlogs
+      - name: Build and test amd64v3 variant
+        run: |
+          meson setup build-variant -Dvariant=amd64v3
+          meson compile -C build-variant
+          meson test -C build-variant --print-errorlogs

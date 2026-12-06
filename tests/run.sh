@@ -47,6 +47,16 @@ if [[ $base != yes ]]; then
     [[ $output == *avx2* ]]
     [[ $output != *NEXT_INIT_RAN* ]]
 
+    # The failure message names the processor.
+    printf 'processor\t: 0\nvendor_id\t: GenuineIntel\ncpu family\t: 6\nmodel\t\t: 58\nmodel name\t: Intel(R) Core(TM) i7-3770 CPU @ 3.40GHz\nflags\t\t: %s\n' "$unsupported" > "$test_root/cpuinfo"
+    output=$("$binary" 2>&1) || status=$?
+    [[ $output == *'The processor Intel(R) Core(TM) i7-3770 CPU @ 3.40GHz lacks required features:'* ]]
+    # A cpuinfo without a model name gets the generic wording.
+    printf 'processor\t: 0\nflags\t\t: %s\n' "$unsupported" > "$test_root/cpuinfo"
+    output=$("$binary" 2>&1) || status=$?
+    [[ $output == *'The processor lacks required features:'* ]]
+    printf 'processor\t: 0\nflags\t\t: %s\n' "$cpu_flags" > "$test_root/cpuinfo"
+
     # Long lines other than flags lines are irrelevant to the check.
     long=$(printf '%5000s' '' | tr ' ' x)
     printf 'processor\t: 0\nbugs\t\t: %s\nflags\t\t: %s\n' "$long" "$cpu_flags" > "$test_root/cpuinfo"

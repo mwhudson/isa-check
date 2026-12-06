@@ -162,6 +162,89 @@ static void keep_common(char *flags, const char *value) {
         *out = '\0';
 }
 
+/* Match a complete key and return its value, or 0. The value starts after
+ * the colon and any spaces. */
+static const char *field_value(const char *line, const char *key) {
+        unsigned long length = isa_string_length(key);
+
+        if (!has_prefix(line, key))
+                return 0;
+        line += length;
+        while (is_space(*line))
+                line++;
+        if (*line != ':')
+                return 0;
+        line++;
+        while (is_space(*line))
+                line++;
+        return line;
+}
+
+/* Copy a value without its trailing spaces. A value that does not fit is
+ * copied truncated. */
+static void copy_value(char *out, unsigned long capacity, const char *value) {
+        unsigned long used = 0;
+
+        while (*value && used + 1 < capacity)
+                out[used++] = *value++;
+        while (used && is_space(out[used - 1]))
+                used--;
+        out[used] = '\0';
+}
+
+int cpu_read_model(char *model, unsigned long capacity) {
+        char line[CPU_FLAGS_SIZE];
+        char vendor[CPU_MODEL_SIZE] = "";
+        char name[CPU_MODEL_SIZE] = "";
+        struct reader reader;
+        unsigned long i, used = 0;
+        long result;
+
+        if (capacity == 0)
+                return CPU_ERROR_TOO_LONG;
+        model[0] = '\0';
+
+        reader.fd = isa_sys_open_readonly(CPUINFO_PATH);
+        if (reader.fd < 0)
+                return CPU_ERROR_OPEN;
+        reader.position = 0;
+        reader.length = 0;
+
+        /* Describe the first processor only; a blank line starts the next one. */
+        while ((result = read_line(&reader, line, sizeof(line))) > 0) {
+                const char *value;
+
+                if (line[0] == '\0')
+                        break;
+                if (!vendor[0]) {
+                        value = field_value(line, "vendor_id");
+                        if (value)
+                                copy_value(vendor, sizeof(vendor), value);
+                }
+                if (!name[0]) {
+                        value = field_value(line, "model name");
+                        if (value)
+                                copy_value(name, sizeof(name), value);
+                }
+        }
+        isa_sys_close((int) reader.fd);
+
+        if (result < 0)
+                return CPU_ERROR_READ;
+
+        /* The common x86 vendor ids add nothing to the model name. */
+        if (!has_token("GenuineIntel AuthenticAMD", vendor, isa_string_length(vendor))) {
+                for (i = 0; vendor[i] && used + 1 < capacity; i++)
+                        model[used++] = vendor[i];
+                if (vendor[0] && name[0] && used + 1 < capacity)
+                        model[used++] = ' ';
+        }
+        for (i = 0; name[i] && used + 1 < capacity; i++)
+                model[used++] = name[i];
+        model[used] = '\0';
+        return 0;
+}
+
 int cpu_read_flags(char *flags, unsigned long capacity) {
         char line[CPU_FLAGS_SIZE];
         struct reader reader;

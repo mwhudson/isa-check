@@ -11,6 +11,8 @@
 
 /* Capacity for the flags common to every processor, and for one cpuinfo line. */
 #define CPU_FLAGS_SIZE 8192
+/* Capacity for the "vendor_id" and "model name" values of the first processor. */
+#define CPU_MODEL_SIZE 128
 /* Capacity for a comma-separated list of missing features. */
 #define MISSING_FEATURES_SIZE 512
 
@@ -40,6 +42,12 @@ int cpu_read_flags(char *flags, unsigned long capacity);
  * Returns the number of missing features, listed in missing, or a negative
  * cpu_error value. */
 int cpu_missing_features(const char *flags, const char *required, char *missing, unsigned long missing_capacity);
+
+/* Store the "vendor_id" and "model name" of the first processor in CPUINFO_PATH,
+ * as "vendor model", or an empty string when neither is present. The vendor is
+ * dropped when it is one of the two x86 vendor ids, which add nothing to the
+ * model name. Returns 0 or a negative cpu_error value. */
+int cpu_read_model(char *model, unsigned long capacity);
 
 unsigned long isa_string_length(const char *string);
 

@@ -26,10 +26,6 @@ install() {
     fi
     _root=$(readlink -f -- "$_root") || exit 1
 
-    if [[ ${DRACUT_PREINIT-} && $_checker != /* ]] || [[ ! -f $_checker || ! -x $_checker ]]; then
-        dfatal "The preinit module could not find its architecture checker"
-        exit 1
-    fi
     if [[ ! -e $_root/init && ! -L $_root/init ]]; then
         dfatal "The preinit module requires an existing /init"
         exit 1

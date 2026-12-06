@@ -21,6 +21,8 @@ static const char variant_name[] = PREFLIGHT_VARIANT;
 static const char required_flags[] = PREFLIGHT_FLAGS;
 static char cpu_flags[CPU_FLAGS_SIZE];
 static char missing_features[MISSING_FEATURES_SIZE];
+/* Only used in the failure path, so it is filled in when a check fails. */
+static char processor_name[CPU_MODEL_SIZE];
 
 static void write_string(const char *string) {
         unsigned long remaining = isa_string_length(string);
@@ -95,14 +97,23 @@ __attribute__((noreturn)) void preflight_main(void *initial_stack) {
         if (result < 0)
                 fail(cpu_error_message(result));
         if (result > 0) {
+                /* The name is for information only; an unreadable name is not
+                 * worth failing the boot over. */
+                if (cpu_read_model(processor_name, sizeof(processor_name)) != 0)
+                        processor_name[0] = '\0';
                 write_string(
                         "\n\n"
                         "============================================================\n"
                         "ERROR: This installation requires ");
                 write_string(variant_name);
-                write_string(
-                        ".\n"
-                        "The processor or operating system lacks required features:\n  ");
+                write_string(".\n");
+                if (processor_name[0]) {
+                        write_string("The processor ");
+                        write_string(processor_name);
+                        write_string(" lacks required features:\n  ");
+                } else {
+                        write_string("The processor lacks required features:\n  ");
+                }
                 write_string(missing_features);
                 write_string(
                         "\n\n"
