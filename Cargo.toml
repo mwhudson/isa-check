@@ -1,0 +1,41 @@
+# Copyright (C) 2026 Canonical Ltd
+# SPDX-License-Identifier: GPL-3.0-only
+
+[package]
+name = "isa-check"
+version = "0.1.0"
+license = "GPL-3.0-only"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+
+# Build-time settings are read from the environment by build.rs:
+#   ISA_VARIANT        variant to embed in isa-preflight; empty selects the
+#                      no-op chainloader
+#   ISA_VARIANTTABLE   dpkg varianttable to read ISA_VARIANT's requirements from
+#                      (default /usr/share/dpkg/varianttable)
+# The remaining ISA_* variables in build.rs exist for the tests.
+
+[lib]
+name = "isa"
+path = "src/lib.rs"
+test = false
+doctest = false
+
+[[bin]]
+name = "isa-check"
+test = false
+
+[[bin]]
+name = "isa-preflight"
+test = false
+
+# Nothing unwinds, and abort keeps the panic machinery out of the binaries.
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
+codegen-units = 1
