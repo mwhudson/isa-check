@@ -12,15 +12,14 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y meson ninja-build shellcheck
-      - name: Configure
-        run: meson setup build --prefix=/usr
+          sudo apt-get install -y shellcheck
       - name: Build
-        run: meson compile -C build
+        run: cargo build --release --locked
       - name: Test
-        run: meson test -C build --print-errorlogs
+        run: cargo test --locked
       - name: Build and test amd64v3 variant
+        env:
+          ISA_VARIANT: amd64v3
         run: |
-          meson setup build-variant -Dvariant=amd64v3
-          meson compile -C build-variant
-          meson test -C build-variant --print-errorlogs
+          cargo build --release --locked
+          cargo test --locked

@@ -26,14 +26,14 @@ Selects the build variant during a package build. An empty value builds
 the chainloader described above. Nonempty variant builds currently support
 x86-64.
 .TP
-.I -Dvariant=VARIANT
-Selects the variant for direct Meson builds.
+.I ISA_VARIANT
+Selects the variant for direct Cargo builds.
 .TP
 .I VARIANTTABLE
 Path to dpkg's variant table during a package build, defaulting to
 .IR /usr/share/dpkg/varianttable .
-For direct Meson builds, use
-.IR -Dvarianttable=PATH .
+For direct Cargo builds, use
+.IR ISA_VARIANTTABLE .
 .SH DRACUT INTEGRATION
 The package installs
 .IR /usr/lib/dracut/modules.d/95preinit/module-setup.sh .

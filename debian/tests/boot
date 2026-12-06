@@ -69,12 +69,12 @@ test_setup() {
     build_ext4_image "$TESTDIR/rootfs" "$TESTDIR/root.img" dracut
 
     # Also cover the production amd64v3 checker when the base package is installed.
-    meson setup "$TESTDIR/build" "$source_dir" --buildtype=release -Dvariant=amd64v3
-    meson compile -C "$TESTDIR/build" isa-preflight
+    ISA_VARIANT=amd64v3 cargo build --release --offline --bin isa-preflight \
+        --manifest-path "$source_dir/Cargo.toml" --target-dir "$TESTDIR/build"
 
     make_image installed "$installed"
     make_image installed-squash "$installed" --add squash-squashfs
-    make_image variant "$TESTDIR/build/isa-preflight"
+    make_image variant "$TESTDIR/build/release/isa-preflight"
 }
 
 test_run() {

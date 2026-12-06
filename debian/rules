@@ -3,17 +3,48 @@
 # SPDX-License-Identifier: GPL-3.0-only
 
 include /usr/share/dpkg/architecture.mk
-include /usr/share/dpkg/buildtools.mk
-export CC
+include /usr/share/dpkg/buildflags.mk
+include /usr/share/dpkg/pkg-info.mk
+include /usr/share/rustc/architecture.mk
 
 export DEB_BUILD_MAINT_OPTIONS = hardening=+all
+export CFLAGS CXXFLAGS CPPFLAGS LDFLAGS
+export DEB_HOST_GNU_TYPE DEB_HOST_RUST_TYPE
+# Debian's cargo wrapper applies the build flags, target and linker above.
+export CARGO = /usr/share/cargo/bin/cargo
+export CARGO_HOME = $(CURDIR)/debian/cargo_home
+export DEB_CARGO_CRATE = isa-check_$(DEB_VERSION_UPSTREAM)
+
 VARIANTTABLE ?= /usr/share/dpkg/varianttable
+export ISA_VARIANT = $(DEB_HOST_ARCH_VARIANT)
+export ISA_VARIANTTABLE = $(VARIANTTABLE)
+
+release = target/$(DEB_HOST_RUST_TYPE)/release
 
 %:
-	dh $@ --buildsystem=meson
+	dh $@
 
+# There are no crate dependencies, so the registry stays empty.
 override_dh_auto_configure:
-	dh_auto_configure -- -Dvariant=$(DEB_HOST_ARCH_VARIANT) -Dvarianttable=$(VARIANTTABLE)
+	mkdir -p debian/cargo_registry
+	$(CARGO) prepare-debian debian/cargo_registry
+
+override_dh_auto_build:
+	$(CARGO) build --release --offline --locked
+
+override_dh_auto_test:
+	$(CARGO) test --release --offline --locked
+
+override_dh_auto_install:
+	install -D -m 0755 $(release)/isa-check debian/tmp/usr/bin/isa-check
+	install -D -m 0644 man/isa-check.8 debian/tmp/usr/share/man/man8/isa-check.8
+	install -D -m 0755 $(release)/isa-preflight debian/tmp/usr/lib/isa-preflight/isa-preflight
+	install -D -m 0644 man/isa-preflight.8 debian/tmp/usr/share/man/man8/isa-preflight.8
+	install -D -m 0755 dracut/95preinit/module-setup.sh \
+		debian/tmp/usr/lib/dracut/modules.d/95preinit/module-setup.sh
+
+override_dh_auto_clean:
+	rm -rf target debian/cargo_home debian/cargo_registry
 
 override_dh_lintian:
 ifeq ($(strip $(DEB_HOST_ARCH_VARIANT)),)

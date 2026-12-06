@@ -15,19 +15,21 @@ Small tools for checking processor architecture variants:
 
 ## Build and test
 
-Requires a C compiler, Linux headers, libc development files, Meson 0.63 or
-newer, Ninja, awk, binutils, bash and coreutils. Unit tests use the in-tree
-variant table; a variant build needs dpkg's table or an explicit override.
+Requires Rust 1.85 or newer with Cargo, a C toolchain to link with, libc
+development files, awk, binutils, bash and coreutils. There are no crate
+dependencies. Tests use the in-tree variant table; a variant build needs dpkg's
+table or an explicit override.
 
 ```sh
-meson setup build --prefix=/usr
-meson compile -C build
-meson test -C build --print-errorlogs
+cargo build --release
+cargo test
 ```
 
-The default build produces the non-variant chainloader. To embed amd64v3
-requirements, configure a separate build with `-Dvariant=amd64v3`. Use
-`-Dvarianttable=PATH` to select a different variant table.
+The binaries are `target/release/isa-check` and
+`target/release/isa-preflight`. The default build produces the non-variant
+chainloader. To embed amd64v3 requirements, set `ISA_VARIANT=amd64v3` when
+building (and testing). Use `ISA_VARIANTTABLE=PATH` to select a different
+variant table.
 
 For Debian/Ubuntu packages, install the build dependencies listed in
 [`debian/control`](debian/control), then run:
@@ -59,9 +61,9 @@ without table entries return an empty list with status 1.
 
 ## Initramfs handoff
 
-`isa-preflight` for variant builds is a freestanding (no libgcc, no glibc code
-used either statically or dynamically) binary built using only baseline
-instructions that checks the CPU features of the system match the variant it was
+`isa-preflight` for variant builds is a freestanding `no_std` Rust binary (no
+Rust standard library, libgcc, or glibc code used either statically or
+dynamically) built using only baseline instructions that checks the CPU features of the system match the variant it was
 built for before executing `/next-init`.  For a non-variant build it is a
 regular dynamic binary that just executes `/next-init`, to allow image
 construction to be unconditional.
