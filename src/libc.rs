@@ -2,14 +2,16 @@
 // Copyright (C) 2026 Canonical Ltd
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! The C library functions used by the normal userspace executables, and an
-//! adapter from them to the negative-errno I/O interface of the cpuinfo parser.
+//! The C library functions used by the normal userspace executables, safe
+//! wrappers for stdio streams, and an adapter to the negative-errno I/O
+//! interface of the cpuinfo parser.
 //!
 //! These are declarations only. A binary that uses them links libc itself
 //! with `#[link(name = "c")]`, so that the freestanding isa-preflight cannot
 //! pick up libc by accident.
 
 use core::ffi::{c_char, c_int, c_void, CStr};
+use core::ptr;
 
 use crate::cpuinfo::Io;
 
@@ -64,6 +66,116 @@ pub fn write_all(fd: c_int, mut buffer: &[u8]) {
             return;
         }
         buffer = &buffer[written as usize..];
+    }
+}
+
+/// A C stdio stream. Streams are closed explicitly, since the standard ones
+/// must not be.
+pub struct Stream(*mut FILE);
+
+impl Stream {
+    #[inline]
+    pub fn stdout() -> Self {
+        Stream(unsafe { stdout })
+    }
+
+    #[inline]
+    pub fn stderr() -> Self {
+        Stream(unsafe { stderr })
+    }
+
+    #[inline]
+    fn new(file: *mut FILE) -> Option<Self> {
+        if file.is_null() { None } else { Some(Stream(file)) }
+    }
+
+    /// Open a file for reading.
+    #[inline]
+    pub fn open(path: &CStr) -> Option<Self> {
+        Self::new(unsafe { fopen(path.as_ptr(), c"r".as_ptr()) })
+    }
+
+    /// Run a shell command and read its output. Close it with pclose.
+    #[inline]
+    pub fn popen(command: &CStr) -> Option<Self> {
+        Self::new(unsafe { popen(command.as_ptr(), c"r".as_ptr()) })
+    }
+
+    /// Write each of parts in turn. Errors are reported by has_error.
+    #[inline]
+    pub fn write(&self, parts: &[&[u8]]) {
+        for part in parts {
+            unsafe { fwrite(part.as_ptr().cast(), 1, part.len(), self.0) };
+        }
+    }
+
+    /// Read a line of any length, including its newline, or return None at
+    /// the end of the stream or on an error.
+    #[inline]
+    pub fn read_line<'a>(&self, buffer: &'a mut LineBuffer) -> Option<&'a [u8]> {
+        let length = unsafe { getline(&mut buffer.line, &mut buffer.capacity, self.0) };
+        let length = usize::try_from(length).ok()?;
+        Some(unsafe { core::slice::from_raw_parts(buffer.line.cast(), length) })
+    }
+
+    /// Read a line, including its newline, into buffer, or return None at
+    /// the end of the stream or on an error. A longer line is split.
+    #[inline]
+    pub fn read_line_into<'a>(&self, buffer: &'a mut [u8]) -> Option<&'a [u8]> {
+        let size = c_int::try_from(buffer.len()).unwrap_or(c_int::MAX);
+        if unsafe { fgets(buffer.as_mut_ptr().cast(), size, self.0) }.is_null() {
+            return None;
+        }
+        CStr::from_bytes_until_nul(buffer).ok().map(CStr::to_bytes)
+    }
+
+    /// Flush output, and return true if no error has occurred on the stream.
+    #[inline]
+    pub fn flush(&self) -> bool {
+        unsafe { fflush(self.0) == 0 && ferror(self.0) == 0 }
+    }
+
+    #[inline]
+    pub fn has_error(&self) -> bool {
+        unsafe { ferror(self.0) != 0 }
+    }
+
+    #[inline]
+    pub fn close(self) {
+        unsafe { fclose(self.0) };
+    }
+
+    /// Close a stream from popen, and return the command's wait status.
+    #[inline]
+    pub fn pclose(self) -> c_int {
+        unsafe { pclose(self.0) }
+    }
+}
+
+/// A buffer for Stream::read_line, which grows to fit each line.
+pub struct LineBuffer {
+    line: *mut c_char,
+    capacity: usize,
+}
+
+impl LineBuffer {
+    #[inline]
+    pub const fn new() -> Self {
+        LineBuffer { line: ptr::null_mut(), capacity: 0 }
+    }
+}
+
+impl Default for LineBuffer {
+    #[inline]
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for LineBuffer {
+    #[inline]
+    fn drop(&mut self) {
+        unsafe { free(self.line.cast()) };
     }
 }
 

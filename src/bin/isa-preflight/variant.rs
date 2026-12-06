@@ -8,7 +8,7 @@
 use core::ffi::{c_char, CStr};
 use core::panic::PanicInfo;
 
-use isa::cpuinfo::{self, Flags, Io, Missing, Model};
+use isa::cpuinfo::{Flags, Io, Missing, Model};
 
 use crate::x86_64::{self as sys, Sys};
 use crate::NEXT_INIT;
@@ -17,14 +17,19 @@ const REQUIRED_FLAGS: &str = isa::preflight_flags!();
 const PROC_DIR: &CStr = isa::cstr!(isa::proc_dir!());
 const PROC_CPUINFO: &CStr = isa::cstr!(isa::proc_dir!(), "/cpuinfo");
 
-fn write_string(mut string: &[u8]) {
-    while !string.is_empty() {
-        let written = sys::write(2, string);
+/// Write each of parts to stderr, giving up on a part at its first error.
+fn write_all(parts: &[&[u8]]) {
+    for &part in parts {
+        let mut rest = part;
 
-        if written <= 0 {
-            return;
+        while !rest.is_empty() {
+            let written = sys::write(2, rest);
+
+            if written <= 0 {
+                break;
+            }
+            rest = &rest[written as usize..];
         }
-        string = &string[written as usize..];
     }
 }
 
@@ -44,9 +49,7 @@ fn halt() -> ! {
 }
 
 fn fail(message: &str) -> ! {
-    write_string(b"\nisa-preflight: ");
-    write_string(message.as_bytes());
-    write_string(b"\nThe system will now halt.\n");
+    write_all(&[b"\nisa-preflight: ", message.as_bytes(), b"\nThe system will now halt.\n"]);
     halt()
 }
 
@@ -71,40 +74,33 @@ fn prepare_proc() -> bool {
     if result < 0 && result != -sys::EEXIST {
         fail(concat!("could not create ", isa::proc_dir!()));
     }
-    let result = sys::mount_proc(PROC_DIR);
-    if result == -sys::EBUSY {
-        return false;
+    match sys::mount_proc(PROC_DIR) {
+        result if result == -sys::EBUSY => false,
+        result if result < 0 => fail(concat!("could not mount ", isa::proc_dir!())),
+        _ => true,
     }
-    if result < 0 {
-        fail(concat!("could not mount ", isa::proc_dir!()));
-    }
-    true
 }
 
 fn report_missing(missing: &Missing) -> ! {
     // The name is for information only; an unreadable name is not worth
     // failing the boot over.
-    let mut processor = Model::new();
-    if cpuinfo::read_model(&Sys, &mut processor).is_err() {
-        processor.clear();
-    }
+    let processor = Model::read(&Sys);
+    let processor = processor.as_ref().map_or(&b""[..], Model::as_bytes);
 
-    write_string(concat!(
+    write_all(&[concat!(
         "\n\n",
         "============================================================\n",
         "ERROR: This installation requires ",
         isa::preflight_variant!(),
         ".\n",
-    ).as_bytes());
+    )
+    .as_bytes()]);
     if processor.is_empty() {
-        write_string(b"The processor lacks required features:\n  ");
+        write_all(&[b"The processor lacks required features:\n  "]);
     } else {
-        write_string(b"The processor ");
-        write_string(processor.as_bytes());
-        write_string(b" lacks required features:\n  ");
+        write_all(&[b"The processor ", processor, b" lacks required features:\n  "]);
     }
-    write_string(missing.as_bytes());
-    write_string(concat!(
+    write_all(&[missing.as_bytes(), concat!(
         "\n\n",
         "Boot cannot continue. Use an installation that supports this\n",
         "processor, or boot this installation on a processor that supports\n",
@@ -112,7 +108,8 @@ fn report_missing(missing: &Missing) -> ! {
         ".\n",
         "The system will now halt.\n",
         "============================================================\n",
-    ).as_bytes());
+    )
+    .as_bytes()]);
     halt()
 }
 
@@ -121,18 +118,13 @@ pub extern "C" fn preflight_main(stack: *const usize) -> ! {
     let argc = unsafe { *stack };
     let argv = unsafe { stack.add(1) } as *const *const c_char;
     let envp = unsafe { argv.add(argc + 1) };
-    let mut flags = Flags::new();
-    let mut missing = Missing::new();
 
     let mounted_proc = prepare_proc();
 
-    if let Err(error) = cpuinfo::read_flags(&Sys, &mut flags) {
-        fail(error.message());
-    }
-    match cpuinfo::missing_features(flags.as_bytes(), REQUIRED_FLAGS.as_bytes(), &mut missing) {
-        Err(error) => fail(error.message()),
-        Ok(0) => {}
-        Ok(_) => report_missing(&missing),
+    let flags = Flags::read(&Sys).unwrap_or_else(|error| fail(error.message()));
+    let missing = flags.missing(REQUIRED_FLAGS.as_bytes()).unwrap_or_else(|error| fail(error.message()));
+    if !missing.is_empty() {
+        report_missing(&missing);
     }
 
     // Hand off the same environment as the no-op build. Failing to unmount

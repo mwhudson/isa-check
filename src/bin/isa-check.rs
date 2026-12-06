@@ -9,26 +9,21 @@
 
 use core::ffi::{c_char, c_int, CStr};
 use core::panic::PanicInfo;
-use core::ptr;
 
-use isa::cpuinfo::{self, Flags, Missing};
-use isa::libc::{self, Libc, FILE};
+use isa::cpuinfo::Flags;
+use isa::libc::{self, LineBuffer, Libc, Stream};
 
 #[link(name = "c")]
 unsafe extern "C" {}
 
+isa::no_unwind!();
+
 const DEFAULT_TABLE: &CStr = c"/usr/share/dpkg/varianttable";
 const USAGE: &[u8] = b"Usage: isa-check [--table PATH] [VARIANT]\n";
-
-isa::no_unwind!();
 
 #[panic_handler]
 fn panic(_: &PanicInfo) -> ! {
     unsafe { libc::abort() }
-}
-
-fn put(file: *mut FILE, string: &[u8]) {
-    unsafe { libc::fwrite(string.as_ptr().cast(), 1, string.len(), file) };
 }
 
 fn exit(status: c_int) -> ! {
@@ -36,35 +31,81 @@ fn exit(status: c_int) -> ! {
 }
 
 fn fail(message: &str) -> ! {
-    let stderr = unsafe { libc::stderr };
-
-    put(stderr, b"isa-check: ");
-    put(stderr, message.as_bytes());
-    put(stderr, b"\n");
+    Stream::stderr().write(&[b"isa-check: ", message.as_bytes(), b"\n"]);
     exit(2);
+}
+
+fn usage_error() -> ! {
+    Stream::stderr().write(&[USAGE]);
+    exit(2);
+}
+
+struct Options<'a> {
+    table: &'a CStr,
+    /// The variant to probe, or None to list the compatible variants.
+    requested: Option<&'a [u8]>,
+}
+
+impl<'a> Options<'a> {
+    /// Parse the arguments after the program name. --help exits here.
+    fn parse(mut arguments: impl Iterator<Item = &'a CStr>) -> Self {
+        let mut options = Options { table: DEFAULT_TABLE, requested: None };
+        let mut parse_options = true;
+
+        while let Some(argument) = arguments.next() {
+            match argument.to_bytes() {
+                b"--help" | b"-h" if parse_options => {
+                    Stream::stdout().write(&[USAGE]);
+                    exit(0);
+                }
+                b"--table" if parse_options => {
+                    options.table = arguments.next().unwrap_or_else(|| fail("--table requires a path"));
+                }
+                b"--" if parse_options => parse_options = false,
+                [b'-', ..] if parse_options => usage_error(),
+                _ if options.requested.is_some() => usage_error(),
+                variant => options.requested = Some(variant),
+            }
+        }
+        options
+    }
+}
+
+/// A row of the variant table: "VARIANT ARCH FEATURE,FEATURE,...".
+struct Row<'a> {
+    variant: &'a [u8],
+    arch: &'a [u8],
+    required: &'a [u8],
+}
+
+impl<'a> Row<'a> {
+    /// Parse a line of the table, returning None for a blank or comment line.
+    fn parse(line: &'a [u8]) -> Option<Self> {
+        let mut fields = line.split(|c| b" \t\r\n".contains(c)).filter(|field| !field.is_empty());
+        let variant = fields.next().filter(|variant| variant[0] != b'#')?;
+
+        match (fields.next(), fields.next()) {
+            (Some(arch), Some(required)) => Some(Row { variant, arch, required }),
+            _ => fail("malformed row in the variant table"),
+        }
+    }
 }
 
 /// Ask dpkg at runtime so variant selection follows the native userspace
 /// architecture, including when the binary was cross-built.
-fn read_architecture(architecture: &mut [u8; 64]) -> &[u8] {
-    let file = unsafe { libc::popen(c"dpkg --print-architecture".as_ptr(), c"r".as_ptr()) };
+fn read_architecture(buffer: &mut [u8; 64]) -> &[u8] {
+    const FAILED: &str = "could not determine the native architecture using dpkg";
+    let dpkg = Stream::popen(c"dpkg --print-architecture").unwrap_or_else(|| fail(FAILED));
+    let line = dpkg.read_line_into(buffer);
 
-    if file.is_null() {
-        fail("could not determine the native architecture using dpkg");
-    }
-    let have_line =
-        !unsafe { libc::fgets(architecture.as_mut_ptr().cast(), architecture.len() as c_int, file) }.is_null();
-    let status = unsafe { libc::pclose(file) };
-    let line = CStr::from_bytes_until_nul(architecture).map_or(&[][..], CStr::to_bytes);
-
-    if !have_line || status != 0 || !line.contains(&b'\n') {
-        fail("could not determine the native architecture using dpkg");
-    }
-    let end = line.iter().position(|&c| c == b'\r' || c == b'\n').unwrap();
-    let architecture = &line[..end];
-    if architecture.is_empty()
-        || !architecture.iter().all(|&c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
-    {
+    // Only a complete line is a valid answer.
+    let architecture = match (line, dpkg.pclose()) {
+        (Some(line), 0) => line.strip_suffix(b"\n").unwrap_or_else(|| fail(FAILED)),
+        _ => fail(FAILED),
+    };
+    let architecture = architecture.split(|&c| c == b'\r').next().unwrap();
+    let valid = |&c: &u8| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-';
+    if architecture.is_empty() || !architecture.iter().all(valid) {
         fail("dpkg reported an invalid native architecture");
     }
     architecture
@@ -72,123 +113,59 @@ fn read_architecture(architecture: &mut [u8; 64]) -> &[u8] {
 
 #[unsafe(no_mangle)]
 extern "C" fn main(argc: c_int, argv: *const *const c_char) -> c_int {
-    let stdout = unsafe { libc::stdout };
     let arguments = unsafe { core::slice::from_raw_parts(argv, argc as usize) };
-    let mut table = DEFAULT_TABLE;
-    let mut requested: Option<&[u8]> = None;
-    let mut options = true;
-    let mut i = 1;
+    let options = Options::parse(arguments.iter().skip(1).map(|&argument| unsafe { CStr::from_ptr(argument) }));
+    let stdout = Stream::stdout();
 
-    while i < arguments.len() {
-        let argument = unsafe { CStr::from_ptr(arguments[i]) };
-        let bytes = argument.to_bytes();
-
-        i += 1;
-        if options && (bytes == b"--help" || bytes == b"-h") {
-            put(stdout, USAGE);
-            return 0;
-        }
-        if options && bytes == b"--table" {
-            if i == arguments.len() {
-                fail("--table requires a path");
-            }
-            table = unsafe { CStr::from_ptr(arguments[i]) };
-            i += 1;
-            continue;
-        }
-        if options && bytes == b"--" {
-            options = false;
-            continue;
-        }
-        if (options && bytes.first() == Some(&b'-')) || requested.is_some() {
-            put(unsafe { libc::stderr }, USAGE);
-            exit(2);
-        }
-        requested = Some(bytes);
-    }
-
-    let file = unsafe { libc::fopen(table.as_ptr(), c"r".as_ptr()) };
-    if file.is_null() {
-        fail("could not open the variant table");
-    }
+    let table = Stream::open(options.table).unwrap_or_else(|| fail("could not open the variant table"));
     let mut architecture = [0; 64];
     let architecture = read_architecture(&mut architecture);
 
-    let mut line: *mut c_char = ptr::null_mut();
-    let mut line_capacity = 0;
-    let mut flags = Flags::new();
-    let mut have_flags = false;
+    let mut line = LineBuffer::new();
+    // Only read cpuinfo once the table has a row to check.
+    let mut flags: Option<Flags> = None;
     let mut found = false;
     let mut listed = 0;
     let mut status = 0;
 
-    loop {
-        let length = unsafe { libc::getline(&mut line, &mut line_capacity, file) };
-        if length < 0 {
-            break;
-        }
-        let row = unsafe { core::slice::from_raw_parts(line as *const u8, length as usize) };
-        let mut fields = row.split(|c| b" \t\r\n".contains(c)).filter(|field| !field.is_empty());
-
-        let Some(variant) = fields.next() else { continue };
-        if variant[0] == b'#' {
+    while let Some(line) = table.read_line(&mut line) {
+        let Some(row) = Row::parse(line) else { continue };
+        if row.arch != architecture || options.requested.is_some_and(|requested| requested != row.variant) {
             continue;
         }
-        let (Some(arch), Some(required)) = (fields.next(), fields.next()) else {
-            fail("malformed row in the variant table");
-        };
-        if arch != architecture || requested.is_some_and(|requested| requested != variant) {
-            continue;
-        }
-
-        if !have_flags {
-            if let Err(error) = cpuinfo::read_flags(&Libc, &mut flags) {
-                fail(error.message());
-            }
-            have_flags = true;
-        }
-
         found = true;
-        let mut missing = Missing::new();
-        match cpuinfo::missing_features(flags.as_bytes(), required, &mut missing) {
-            Err(error) => fail(error.message()),
-            Ok(0) => {}
-            Ok(_) if requested.is_some() => {
-                let stderr = unsafe { libc::stderr };
 
-                put(stderr, variant);
-                put(stderr, b" is not supported: ");
-                put(stderr, missing.as_bytes());
-                put(stderr, b"\n");
+        let flags = match &flags {
+            Some(flags) => flags,
+            None => flags.insert(Flags::read(&Libc).unwrap_or_else(|error| fail(error.message()))),
+        };
+        let missing = flags.missing(row.required).unwrap_or_else(|error| fail(error.message()));
+
+        match options.requested {
+            Some(_) if missing.is_empty() => break,
+            Some(_) => {
+                Stream::stderr().write(&[row.variant, b" is not supported: ", missing.as_bytes(), b"\n"]);
                 status = 1;
                 break;
             }
-            Ok(_) => continue,
+            None if missing.is_empty() => {
+                stdout.write(&[row.variant, b"\n"]);
+                listed += 1;
+            }
+            None => {}
         }
-
-        if requested.is_some() {
-            break;
-        }
-        put(stdout, variant);
-        put(stdout, b"\n");
-        listed += 1;
     }
-    if unsafe { libc::ferror(file) } != 0 {
+    if table.has_error() {
         fail("could not read the variant table");
     }
-    unsafe {
-        libc::free(line.cast());
-        libc::fclose(file);
-    }
+    table.close();
 
-    if unsafe { libc::fflush(stdout) } != 0 || unsafe { libc::ferror(stdout) } != 0 {
+    if !stdout.flush() {
         fail("could not write output");
     }
-    if requested.is_some() && !found {
-        fail("variant is not present in the table");
+    match options.requested {
+        Some(_) if !found => fail("variant is not present in the table"),
+        None if listed == 0 => 1,
+        _ => status,
     }
-    if requested.is_none() && listed == 0 {
-        return 1;
-    }
-    status
 }

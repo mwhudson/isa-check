@@ -10,15 +10,13 @@ use core::ffi::CStr;
 use crate::buf::Buf;
 
 /// Capacity for one cpuinfo line, and for the flags common to every processor.
-pub const LINE_MAX: usize = 8191;
-/// The flags common to every processor, separated by single spaces.
-pub type Flags = Buf<LINE_MAX>;
-/// The "vendor_id" and "model name" of the first processor.
-pub type Model = Buf<MODEL_MAX>;
+const LINE_MAX: usize = 8191;
+/// Capacity for the processor model, and for each of its parts.
 const MODEL_MAX: usize = 127;
-/// A comma-separated list of missing features.
-pub type Missing = Buf<MISSING_MAX>;
+/// Capacity for the list of missing features.
 const MISSING_MAX: usize = 511;
+/// Marks a list of missing features that was too long to report in full.
+const ELLIPSIS: &[u8] = b"...";
 
 const CPUINFO: &CStr = cstr!(cpuinfo_path!());
 
@@ -53,281 +51,250 @@ impl CpuError {
     }
 }
 
-struct Line {
-    length: usize,
+fn is_space(c: u8) -> bool {
+    c == b' ' || c == b'\t' || c == b'\r'
+}
+
+fn trim_start(string: &[u8]) -> &[u8] {
+    let start = string.iter().position(|&c| !is_space(c)).unwrap_or(string.len());
+    &string[start..]
+}
+
+fn trim_end(string: &[u8]) -> &[u8] {
+    let end = string.iter().rposition(|&c| !is_space(c)).map_or(0, |i| i + 1);
+    &string[..end]
+}
+
+/// The space-separated words of a list.
+fn words(list: &[u8]) -> impl Iterator<Item = &[u8]> {
+    list.split(|&c| is_space(c)).filter(|word| !word.is_empty())
+}
+
+/// A line of cpuinfo. A line too long to read whole is truncated.
+struct Line<'a> {
+    text: &'a [u8],
     truncated: bool,
 }
 
-struct Reader<'a, I: Io> {
+impl<'a> Line<'a> {
+    /// The word a "key: value" line starts with, if anything follows it.
+    fn first_word(&self) -> Option<&'a [u8]> {
+        let end = self.text.iter().position(|&c| is_space(c) || c == b':')?;
+        Some(&self.text[..end])
+    }
+
+    /// Split a "key : value" line, removing the spaces around the colon.
+    fn field(&self) -> Option<(&'a [u8], &'a [u8])> {
+        let colon = self.text.iter().position(|&c| c == b':')?;
+        Some((trim_end(&self.text[..colon]), trim_start(&self.text[colon + 1..])))
+    }
+}
+
+/// An open cpuinfo file, read a line at a time.
+struct Cpuinfo<'a, I: Io> {
     io: &'a I,
     fd: isize,
     buffer: [u8; 4096],
     position: usize,
     length: usize,
+    line: [u8; LINE_MAX],
 }
 
-impl<'a, I: Io> Reader<'a, I> {
+impl<'a, I: Io> Cpuinfo<'a, I> {
     fn open(io: &'a I) -> Result<Self, CpuError> {
         let fd = io.open_readonly(CPUINFO);
 
         if fd < 0 {
             return Err(CpuError::Open);
         }
-        Ok(Reader { io, fd, buffer: [0; 4096], position: 0, length: 0 })
+        Ok(Cpuinfo { io, fd, buffer: [0; 4096], position: 0, length: 0, line: [0; LINE_MAX] })
     }
 
-    /// Read the next line into line, or return None at the end of the file. A
-    /// line that does not fit is truncated; the rest of it is discarded.
-    fn read_line(&mut self, line: &mut [u8]) -> Result<Option<Line>, CpuError> {
+    /// Read the next byte, or return None at the end of the file.
+    fn next_byte(&mut self) -> Result<Option<u8>, CpuError> {
+        if self.position == self.length {
+            let result = self.io.read(self.fd, &mut self.buffer);
+
+            if result < 0 {
+                return Err(CpuError::Read);
+            }
+            self.length = (result as usize).min(self.buffer.len());
+            self.position = 0;
+        }
+        let byte = self.buffer[..self.length].get(self.position).copied();
+        self.position += usize::from(byte.is_some());
+        Ok(byte)
+    }
+
+    /// Read the next line, or return None at the end of the file. The rest of
+    /// a line too long to read whole is discarded.
+    fn next_line(&mut self) -> Result<Option<Line<'_>>, CpuError> {
         let mut used = 0;
         let mut truncated = false;
 
         loop {
-            if self.position == self.length {
-                let result = self.io.read(self.fd, &mut self.buffer);
-
-                if result < 0 {
-                    return Err(CpuError::Read);
+            match self.next_byte()? {
+                None if used == 0 && !truncated => return Ok(None),
+                None | Some(b'\n') => break,
+                Some(c) if used < LINE_MAX => {
+                    self.line[used] = c;
+                    used += 1;
                 }
-                if result == 0 {
-                    if used == 0 && !truncated {
-                        return Ok(None);
-                    }
-                    return Ok(Some(Line { length: used, truncated }));
-                }
-                self.length = (result as usize).min(self.buffer.len());
-                self.position = 0;
-            }
-
-            let c = self.buffer[self.position];
-            self.position += 1;
-            if c == b'\n' {
-                return Ok(Some(Line { length: used, truncated }));
-            }
-            if used < line.len() {
-                line[used] = c;
-                used += 1;
-            } else {
-                truncated = true;
+                Some(_) => truncated = true,
             }
         }
+        Ok(Some(Line { text: &self.line[..used], truncated }))
     }
 }
 
-impl<I: Io> Drop for Reader<'_, I> {
+impl<I: Io> Drop for Cpuinfo<'_, I> {
     fn drop(&mut self) {
         self.io.close(self.fd);
     }
 }
 
-fn is_space(c: u8) -> bool {
-    c == b' ' || c == b'\t' || c == b'\r'
-}
+/// The features common to every processor.
+pub struct Flags(Buf<LINE_MAX>);
 
-fn trim_start(mut string: &[u8]) -> &[u8] {
-    while let [first, rest @ ..] = string {
-        if !is_space(*first) {
-            break;
-        }
-        string = rest;
-    }
-    string
-}
+impl Flags {
+    /// Read the features common to all "flags" (x86) or "Features" (ARM)
+    /// fields in cpuinfo.
+    pub fn read<I: Io>(io: &I) -> Result<Self, CpuError> {
+        let is_flags = |key: &[u8]| key == b"flags" || key == b"Features";
+        let mut cpuinfo = Cpuinfo::open(io)?;
+        let mut flags = Flags(Buf::new());
+        let mut processors = 0;
 
-fn tokens(list: &[u8]) -> impl Iterator<Item = &[u8]> {
-    list.split(|&c| is_space(c)).filter(|token| !token.is_empty())
-}
-
-fn has_token(list: &[u8], name: &[u8]) -> bool {
-    tokens(list).any(|token| token == name)
-}
-
-/// x86 calls the field "flags"; ARM uses "Features". Match the complete key
-/// and leave colon validation to the caller so malformed fields are errors.
-fn flags_value(line: &[u8]) -> Option<&[u8]> {
-    let rest = line.strip_prefix(b"flags").or_else(|| line.strip_prefix(b"Features"))?;
-
-    match rest.first() {
-        Some(&c) if c == b':' || is_space(c) => Some(rest),
-        _ => None,
-    }
-}
-
-/// Store the tokens of value in flags, separated by single spaces.
-fn copy_tokens(flags: &mut Flags, value: &[u8]) -> Result<(), CpuError> {
-    for token in tokens(value) {
-        let separator = if flags.is_empty() { 0 } else { 1 };
-
-        if flags.len() + separator + token.len() > LINE_MAX {
-            return Err(CpuError::TooLong);
-        }
-        if separator != 0 {
-            flags.push(b" ");
-        }
-        flags.push(token);
-    }
-    Ok(())
-}
-
-/// Remove, in place, every token of flags that value does not also contain.
-fn keep_common(flags: &mut Flags, value: &[u8]) {
-    let mut position = 0;
-    let mut out = 0;
-
-    // copy_tokens left single spaces between tokens.
-    while position < flags.len {
-        let start = position;
-
-        while position < flags.len && flags.bytes[position] != b' ' {
-            position += 1;
-        }
-        if has_token(value, &flags.bytes[start..position]) {
-            // out never passes start, so copying forwards is safe.
-            if out != 0 {
-                flags.bytes[out] = b' ';
-                out += 1;
+        while let Some(line) = cpuinfo.next_line()? {
+            // Other lines are irrelevant, even if they were too long to read
+            // whole. Match the complete key, and reject one that is not
+            // followed by a colon instead of ignoring it.
+            if !line.first_word().is_some_and(is_flags) {
+                continue;
             }
-            flags.bytes.copy_within(start..position, out);
-            out += position - start;
-        }
-        position += 1;
-    }
-    flags.len = out;
-}
-
-/// Match a complete key and return its value, which starts after the colon
-/// and any spaces.
-fn field_value<'a>(line: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
-    let rest = trim_start(line.strip_prefix(key)?);
-
-    Some(trim_start(rest.strip_prefix(b":")?))
-}
-
-/// Copy a value without its trailing spaces. A value that does not fit is
-/// copied truncated.
-fn copy_value<const N: usize>(out: &mut Buf<N>, value: &[u8]) {
-    let mut value = &value[..value.len().min(N)];
-
-    while let [rest @ .., last] = value {
-        if !is_space(*last) {
-            break;
-        }
-        value = rest;
-    }
-    out.clear();
-    out.push(value);
-}
-
-/// Store the "vendor_id" and "model name" of the first processor as "vendor
-/// model", or leave model empty when neither is present. The vendor is dropped
-/// when it is one of the two x86 vendor ids, which add nothing to the model
-/// name.
-pub fn read_model<I: Io>(io: &I, model: &mut Model) -> Result<(), CpuError> {
-    let mut line = [0; LINE_MAX];
-    let mut vendor = Model::new();
-    let mut name = Model::new();
-    let mut reader = Reader::open(io)?;
-
-    model.clear();
-    // Describe the first processor only; a blank line starts the next one.
-    while let Some(Line { length, .. }) = reader.read_line(&mut line)? {
-        let line = &line[..length];
-
-        if line.is_empty() {
-            break;
-        }
-        if vendor.is_empty() {
-            if let Some(value) = field_value(line, b"vendor_id") {
-                copy_value(&mut vendor, value);
+            if line.truncated {
+                return Err(CpuError::TooLong);
             }
-        }
-        if name.is_empty() {
-            if let Some(value) = field_value(line, b"model name") {
-                copy_value(&mut name, value);
+            let Some((_, value)) = line.field().filter(|&(key, _)| is_flags(key)) else {
+                return Err(CpuError::Malformed);
+            };
+
+            if processors == 0 {
+                for name in words(value) {
+                    flags.0.push_word(name).map_err(|_| CpuError::TooLong)?;
+                }
+            } else {
+                flags.0.retain_words(|name| words(value).any(|other| other == name));
             }
+            processors += 1;
         }
-    }
-
-    let vendor = vendor.as_bytes();
-    if vendor != b"GenuineIntel" && vendor != b"AuthenticAMD" {
-        model.push_truncated(vendor);
-        if !vendor.is_empty() && !name.is_empty() {
-            model.push_truncated(b" ");
-        }
-    }
-    model.push_truncated(name.as_bytes());
-    Ok(())
-}
-
-/// Store the features common to all "flags" or "Features" fields.
-pub fn read_flags<I: Io>(io: &I, flags: &mut Flags) -> Result<(), CpuError> {
-    let mut line = [0; LINE_MAX];
-    let mut processors = 0;
-    let mut reader = Reader::open(io)?;
-
-    flags.clear();
-    while let Some(Line { length, truncated }) = reader.read_line(&mut line)? {
-        // Other lines are irrelevant, even if they were too long to read whole.
-        let Some(value) = flags_value(&line[..length]) else {
-            continue;
-        };
-        if truncated {
-            return Err(CpuError::TooLong);
-        }
-        let Some(value) = trim_start(value).strip_prefix(b":") else {
-            return Err(CpuError::Malformed);
-        };
-
         if processors == 0 {
-            copy_tokens(flags, value)?;
+            return Err(CpuError::NoFlags);
+        }
+        Ok(flags)
+    }
+
+    pub fn contains(&self, name: &[u8]) -> bool {
+        self.0.words().any(|flag| flag == name)
+    }
+
+    /// Return the features named by a comma-separated requirement list that
+    /// are missing.
+    pub fn missing(&self, required: &[u8]) -> Result<Missing, CpuError> {
+        let mut missing = Missing { list: Buf::new(), count: 0, truncated: false };
+
+        for feature in required.split(|&c| c == b',') {
+            if feature.is_empty() {
+                return Err(CpuError::InvalidRequirements);
+            }
+            if !self.contains(feature) {
+                missing.push(feature);
+            }
+        }
+        Ok(missing)
+    }
+}
+
+/// Missing features, as a comma-separated list for messages.
+pub struct Missing {
+    list: Buf<MISSING_MAX>,
+    count: usize,
+    truncated: bool,
+}
+
+impl Missing {
+    pub fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        self.list.as_bytes()
+    }
+
+    /// Add a feature. Room is always kept for a final ", ...", which replaces
+    /// the first feature that does not fit and everything after it.
+    fn push(&mut self, feature: &[u8]) {
+        let separator: &[u8] = if self.list.is_empty() { b"" } else { b", " };
+        let room_kept = b", ".len() + ELLIPSIS.len();
+
+        self.count += 1;
+        if self.truncated {
+            return;
+        }
+        let text = if self.list.len() + separator.len() + feature.len() + room_kept <= MISSING_MAX {
+            feature
         } else {
-            keep_common(flags, value);
-        }
-        processors += 1;
+            self.truncated = true;
+            ELLIPSIS
+        };
+        // The room kept means that both fit.
+        let _ = self.list.push(separator);
+        let _ = self.list.push(text);
     }
-    if processors == 0 {
-        return Err(CpuError::NoFlags);
-    }
-    Ok(())
 }
 
-/// Append a feature to the list. Room is always kept for a final ", ...", which
-/// replaces the first feature that does not fit and everything after it.
-fn append_missing(missing: &mut Missing, truncated: &mut bool, feature: &[u8]) {
-    let used = missing.len() + if missing.is_empty() { 0 } else { 2 };
+/// The processor model, for messages.
+pub struct Model(Buf<MODEL_MAX>);
 
-    if *truncated {
-        return;
-    }
-    let text: &[u8] = if used + feature.len() + 5 <= MISSING_MAX {
-        feature
-    } else if used + 3 <= MISSING_MAX {
-        *truncated = true;
-        b"..."
-    } else {
-        return;
-    };
-    if !missing.is_empty() {
-        missing.push(b", ");
-    }
-    missing.push(text);
-}
+impl Model {
+    /// Read the "vendor_id" and "model name" of the first processor, as
+    /// "vendor model", or empty when neither is present. The vendor is dropped
+    /// when it is one of the two x86 vendor ids, which add nothing to the
+    /// model name. Values too long to fit are truncated.
+    pub fn read<I: Io>(io: &I) -> Result<Self, CpuError> {
+        let mut cpuinfo = Cpuinfo::open(io)?;
+        let mut vendor = Buf::<MODEL_MAX>::new();
+        let mut name = Buf::<MODEL_MAX>::new();
 
-/// Check a comma-separated requirement list against flags from read_flags.
-/// Returns the number of missing features, listed in missing.
-pub fn missing_features(flags: &[u8], required: &[u8], missing: &mut Missing) -> Result<usize, CpuError> {
-    let mut count = 0;
-    let mut truncated = false;
-
-    missing.clear();
-    for feature in required.split(|&c| c == b',') {
-        if feature.is_empty() {
-            return Err(CpuError::InvalidRequirements);
+        // Describe the first processor only; a blank line starts the next one.
+        while let Some(line) = cpuinfo.next_line()? {
+            match line.field() {
+                _ if line.text.is_empty() => break,
+                Some((b"vendor_id", value)) if vendor.is_empty() => vendor.push_truncated(value),
+                Some((b"model name", value)) if name.is_empty() => name.push_truncated(value),
+                _ => {}
+            }
         }
-        if !has_token(flags, feature) {
-            append_missing(missing, &mut truncated, feature);
-            count += 1;
+
+        // Trailing spaces are removed after truncation.
+        let vendor = trim_end(vendor.as_bytes());
+        let name = trim_end(name.as_bytes());
+        let mut model = Model(Buf::new());
+        if !vendor.is_empty() && vendor != b"GenuineIntel" && vendor != b"AuthenticAMD" {
+            model.0.push_truncated(vendor);
+            if !name.is_empty() {
+                model.0.push_truncated(b" ");
+            }
         }
+        model.0.push_truncated(name);
+        Ok(model)
     }
-    Ok(count)
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        self.0.as_bytes()
+    }
 }
