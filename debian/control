@@ -1,18 +1,27 @@
 Source: isa-check
 Section: utils
-Priority: optional
 Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
-Build-Depends: mawk | awk, binutils, cargo, debhelper-compat (= 13), dpkg (>= 1.22.21ubuntu4),
- dpkg-dev (>= 1.22.21ubuntu4), python3:native, rustc (>= 1.85)
-Standards-Version: 4.7.0
-Rules-Requires-Root: no
+Build-Depends:
+ debhelper-compat (= 13),
+ dpkg-dev (>= 1.22.21ubuntu4),
+ binutils,
+ cargo (>= 1.85),
+ dpkg (>= 1.22.21ubuntu4),
+ mawk | awk,
+ python3:native,
+ rustc (>= 1.85),
+Standards-Version: 4.7.3
 Homepage: https://github.com/mwhudson/isa-check
 Vcs-Git: https://github.com/mwhudson/isa-check.git
 Vcs-Browser: https://github.com/mwhudson/isa-check
 
 Package: isa-check
 Architecture: any
-Depends: dpkg (>= 1.22.21ubuntu4), ${misc:Depends}, ${shlibs:Depends}
+Depends:
+ dpkg (>= 1.22.21ubuntu4),
+ ${misc:Depends},
+ ${shlibs:Depends},
+Static-Built-Using: ${rust:Static-Built-Using}
 Description: list and probe compatible processor architecture variants
  isa-check reads dpkg's varianttable and checks every processor on the running
  system. With no arguments it lists all compatible variants in table order.
@@ -21,7 +30,10 @@ Description: list and probe compatible processor architecture variants
 
 Package: isa-preflight
 Architecture: any
-Depends: ${misc:Depends}, ${shlibs:Depends}
+Depends:
+ ${misc:Depends},
+ ${shlibs:Depends},
+Static-Built-Using: ${rust:Static-Built-Using}
 Description: verify CPU features or chain-load initramfs userspace
  isa-preflight is an executable intended to run as /init. When
  DEB_HOST_ARCH_VARIANT is set, it is freestanding and static, and checks every

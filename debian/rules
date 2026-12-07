@@ -46,6 +46,14 @@ override_dh_auto_install:
 override_dh_auto_clean:
 	rm -rf target debian/cargo_home debian/cargo_registry
 
+# Every binary statically links the Rust core library, so record the source
+# package it came from: the binaries must be rebuilt when it changes.
+override_dh_gencontrol:
+	set -e; \
+	owner=$$(dpkg -S "$$(rustc --print sysroot)"/lib/rustlib/$(DEB_HOST_RUST_TYPE)/lib/libcore-*.rlib); \
+	rust_std=$$(dpkg-query -Wf '$${source:Package} (= $${source:Version})' "$${owner%%: *}"); \
+	dh_gencontrol -- -Vrust:Static-Built-Using="$$rust_std"
+
 override_dh_lintian:
 ifeq ($(strip $(DEB_HOST_ARCH_VARIANT)),)
 	dh_lintian -Nisa-preflight
