@@ -13,7 +13,7 @@
 use core::ffi::{c_char, c_int, c_void, CStr};
 use core::ptr;
 
-use crate::cpuinfo::Io;
+use crate::cpuinfo::{FeatureSet, Io};
 
 #[repr(C)]
 pub struct FILE {
@@ -35,6 +35,7 @@ unsafe extern "C" {
     pub fn pause() -> c_int;
     pub fn exit(status: c_int) -> !;
     pub fn abort() -> !;
+    pub fn calloc(count: usize, size: usize) -> *mut c_void;
     pub fn free(pointer: *mut c_void);
 
     pub fn fopen(path: *const c_char, mode: *const c_char) -> *mut FILE;
@@ -195,5 +196,66 @@ impl Io for Libc {
     #[inline]
     fn close(&self, fd: isize) -> isize {
         result(unsafe { close(fd as c_int) } as isize)
+    }
+}
+
+/// A feature set sized to any number of requirements, allocated with calloc.
+pub struct HeapBits {
+    words: *mut u64,
+    len: usize,
+}
+
+impl HeapBits {
+    #[inline]
+    fn words(&self) -> &[u64] {
+        unsafe { core::slice::from_raw_parts(self.words, self.len) }
+    }
+
+    #[inline]
+    fn words_mut(&mut self) -> &mut [u64] {
+        unsafe { core::slice::from_raw_parts_mut(self.words, self.len) }
+    }
+}
+
+impl FeatureSet for HeapBits {
+    /// Abort if the memory cannot be allocated, as Rust's allocator does.
+    #[inline]
+    fn empty(count: usize) -> Option<Self> {
+        let len = count.div_ceil(64).max(1);
+        let words = unsafe { calloc(len, size_of::<u64>()) }.cast::<u64>();
+
+        if words.is_null() {
+            unsafe { abort() };
+        }
+        Some(HeapBits { words, len })
+    }
+
+    #[inline]
+    fn clear(&mut self) {
+        self.words_mut().fill(0);
+    }
+
+    #[inline]
+    fn insert(&mut self, index: usize) {
+        self.words_mut()[index / 64] |= 1 << (index % 64);
+    }
+
+    #[inline]
+    fn contains(&self, index: usize) -> bool {
+        self.words()[index / 64] & (1 << (index % 64)) != 0
+    }
+
+    #[inline]
+    fn retain(&mut self, other: &Self) {
+        for (word, other) in self.words_mut().iter_mut().zip(other.words()) {
+            *word &= other;
+        }
+    }
+}
+
+impl Drop for HeapBits {
+    #[inline]
+    fn drop(&mut self) {
+        unsafe { free(self.words.cast()) };
     }
 }

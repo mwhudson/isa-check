@@ -132,11 +132,12 @@ fn check() {
 #[cfg(target_arch = "x86_64")]
 fn rejected_tables() {
     let root = work_dir("rejected");
-    let cases = [
+    let cases: [(&str, &str); 10] = [
         ("amd64v3 amd64 lm,,avx2\n", "invalid feature name \"\""),
         ("amd64v3 amd64 lm,avx2,\n", "invalid feature name \"\""),
         ("amd64v3 amd64 lm,AVX2\n", "invalid feature name \"AVX2\""),
         ("amd64v3 amd64 lm,sse4.1\n", "invalid feature name \"sse4.1\""),
+        (&format!("amd64v3 amd64 lm,{}\n", "x".repeat(65)), "invalid feature name"),
         ("amd64v3 arm64 lm\n", "variant amd64v3 is for arm64"),
         ("amd64v3 amd64\n", "expected 3 fields"),
         ("amd64v3 amd64 lm avx2\n", "expected 3 fields"),

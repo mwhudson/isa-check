@@ -8,14 +8,28 @@
 use core::ffi::{c_char, CStr};
 use core::panic::PanicInfo;
 
-use isa::cpuinfo::{Flags, Io, Missing, Model};
+use isa::cpuinfo::{self, Bits, Io, Missing, Model};
 
 use crate::x86_64::{self as sys, Sys};
 use crate::NEXT_INIT;
 
 const REQUIRED_FLAGS: &str = isa::preflight_flags!();
+/// A set sized at build time for exactly the required features.
+type RequiredSet = Bits<{ feature_count(REQUIRED_FLAGS).div_ceil(64) }>;
 const PROC_DIR: &CStr = isa::cstr!(isa::proc_dir!());
 const PROC_CPUINFO: &CStr = isa::cstr!(isa::proc_dir!(), "/cpuinfo");
+
+const fn feature_count(required: &str) -> usize {
+    let bytes = required.as_bytes();
+    let mut count = 1;
+    let mut i = 0;
+
+    while i < bytes.len() {
+        count += (bytes[i] == b',') as usize;
+        i += 1;
+    }
+    count
+}
 
 /// Write each of parts to stderr, giving up on a part at its first error.
 fn write_all(parts: &[&[u8]]) {
@@ -121,8 +135,8 @@ pub extern "C" fn preflight_main(stack: *const usize) -> ! {
 
     let mounted_proc = prepare_proc();
 
-    let flags = Flags::read(&Sys).unwrap_or_else(|error| fail(error.message()));
-    let missing = flags.missing(REQUIRED_FLAGS.as_bytes()).unwrap_or_else(|error| fail(error.message()));
+    let missing = cpuinfo::missing_features::<RequiredSet, _>(&Sys, REQUIRED_FLAGS.as_bytes())
+        .unwrap_or_else(|error| fail(error.message()));
     if !missing.is_empty() {
         report_missing(&missing);
     }

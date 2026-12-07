@@ -38,11 +38,15 @@ fn define(config: &mut String, name: &str, value: &str) {
 /// The only dpkg architecture with variants the freestanding checker supports.
 const VARIANT_ARCH: &str = "amd64";
 
+/// The longest feature name the checker accepts, as cpuinfo::FEATURE_NAME_MAX.
+const FEATURE_NAME_MAX: usize = 64;
+
 /// Whether name could be a feature in cpuinfo. Kernel flag names use only
 /// these characters, so a requirement with any other could never be met and
 /// the checker would halt every boot.
 fn is_feature_name(name: &str) -> bool {
-    !name.is_empty() && name.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+    (1..=FEATURE_NAME_MAX).contains(&name.len())
+        && name.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
 }
 
 /// Return the required features of variant from its row of the table, as

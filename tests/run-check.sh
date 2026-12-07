@@ -95,18 +95,25 @@ set -e
 [[ $status -eq 2 ]]
 [[ $output == *'could not write output'* ]]
 
-# Long lines other than flags lines are irrelevant, but long flags lines are errors.
+# Lines of any length are read, including flags lines: here the features come
+# after more than 8 KiB of other flags and a token longer than any feature name.
 long=$(printf '%10000s' '' | tr ' ' x)
+padding=$(printf 'pad%04d ' $(seq 2000))
 printf 'processor\t: 0\nbugs\t\t: %s\nflags\t\t: %s\n' "$long" "$v3_cpu" > "$test_root/cpuinfo"
 output=$($binary --table "$table")
 [[ $output == $'amd64v3\namd64v2\namd64v1' ]]
-printf 'processor\t: 0\nflags\t\t: %s %s\n' "$v3_cpu" "$long" > "$test_root/cpuinfo"
-set +e
-output=$($binary --table "$table" 2>&1)
-status=$?
-set -e
-[[ $status -eq 2 ]]
-[[ $output == *'are too long'* ]]
+printf 'processor\t: 0\nflags\t\t: %s%s %s\n' "$padding" "$long" "$v3_cpu" > "$test_root/cpuinfo"
+output=$($binary --table "$table")
+[[ $output == $'amd64v3\namd64v2\namd64v1' ]]
+
+# A feature listed twice is checked like any other; one too long to be a
+# feature name is an invalid requirement.
+printf 'processor\t: 0\nflags\t\t: lm avx\n' > "$test_root/cpuinfo"
+printf 'twice amd64 lm,avx,lm\nlong amd64 lm,%s\n' "$(printf '%65s' '' | tr ' ' x)" > "$test_root/odd-table"
+$binary --table "$test_root/odd-table" twice
+status=0
+output=$($binary --table "$test_root/odd-table" long 2>&1) || status=$?
+[[ $status -eq 2 && $output == *'invalid required CPU feature list'* ]]
 
 # Missing features are listed in full, comma-separated.
 printf 'processor\t: 0\nflags\t\t: %s\n' "$v2_cpu" > "$test_root/cpuinfo"

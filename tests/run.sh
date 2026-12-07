@@ -57,9 +57,14 @@ if [[ $base != yes ]]; then
     [[ $output == *'The processor lacks required features:'* ]]
     printf 'processor\t: 0\nflags\t\t: %s\n' "$cpu_flags" > "$test_root/cpuinfo"
 
-    # Long lines other than flags lines are irrelevant to the check.
+    # Lines of any length are read: long lines other than flags lines are
+    # irrelevant, and features after more than 8 KiB of other flags count.
     long=$(printf '%5000s' '' | tr ' ' x)
     printf 'processor\t: 0\nbugs\t\t: %s\nflags\t\t: %s\n' "$long" "$cpu_flags" > "$test_root/cpuinfo"
+    output=$(PREFLIGHT_MARKER=unit-test "$binary" first second)
+    [[ $output == 'NEXT_INIT_RAN argv=first second marker=unit-test' ]]
+    padding=$(printf 'pad%04d ' $(seq 2000))
+    printf 'processor\t: 0\nflags\t\t: %s%s\n' "$padding" "$cpu_flags" > "$test_root/cpuinfo"
     output=$(PREFLIGHT_MARKER=unit-test "$binary" first second)
     [[ $output == 'NEXT_INIT_RAN argv=first second marker=unit-test' ]]
     printf 'processor\t: 0\nflags\t\t: %s\n' "$cpu_flags" > "$test_root/cpuinfo"

@@ -10,8 +10,8 @@
 use core::ffi::{c_char, c_int, CStr};
 use core::panic::PanicInfo;
 
-use isa::cpuinfo::Flags;
-use isa::libc::{self, LineBuffer, Libc, Stream};
+use isa::cpuinfo;
+use isa::libc::{self, HeapBits, LineBuffer, Libc, Stream};
 
 #[link(name = "c")]
 unsafe extern "C" {}
@@ -122,8 +122,6 @@ extern "C" fn main(argc: c_int, argv: *const *const c_char) -> c_int {
     let architecture = read_architecture(&mut architecture);
 
     let mut line = LineBuffer::new();
-    // Only read cpuinfo once the table has a row to check.
-    let mut flags: Option<Flags> = None;
     let mut found = false;
     let mut listed = 0;
     let mut status = 0;
@@ -135,11 +133,9 @@ extern "C" fn main(argc: c_int, argv: *const *const c_char) -> c_int {
         }
         found = true;
 
-        let flags = match &flags {
-            Some(flags) => flags,
-            None => flags.insert(Flags::read(&Libc).unwrap_or_else(|error| fail(error.message()))),
-        };
-        let missing = flags.missing(row.required).unwrap_or_else(|error| fail(error.message()));
+        // Rows may list any number of features, so the set is allocated.
+        let missing = cpuinfo::missing_features::<HeapBits, _>(&Libc, row.required)
+            .unwrap_or_else(|error| fail(error.message()));
 
         match options.requested {
             Some(_) if missing.is_empty() => break,
