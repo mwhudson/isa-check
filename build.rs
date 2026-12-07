@@ -35,21 +35,42 @@ fn define(config: &mut String, name: &str, value: &str) {
     writeln!(config, "#[doc(hidden)]\n#[macro_export]\nmacro_rules! {name} {{ () => {{ {value:?} }} }}").unwrap();
 }
 
-/// Return the third field of the row naming variant, as awk '$1 == variant { print $3 }'.
+/// The only dpkg architecture with variants the freestanding checker supports.
+const VARIANT_ARCH: &str = "amd64";
+
+/// Whether name could be a feature in cpuinfo. Kernel flag names use only
+/// these characters, so a requirement with any other could never be met and
+/// the checker would halt every boot.
+fn is_feature_name(name: &str) -> bool {
+    !name.is_empty() && name.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+}
+
+/// Return the required features of variant from its row of the table, as
+/// "VARIANT ARCH FEATURE,FEATURE,...", checking that the checker built from
+/// them can be satisfied.
 fn required_flags(table: &str, variant: &str) -> String {
     let contents =
         fs::read_to_string(table).unwrap_or_else(|error| fail(&format!("could not read {table}: {error}")));
     let mut rows = contents
         .lines()
-        .map(|line| line.split_whitespace().collect::<Vec<_>>())
-        .filter(|fields| fields.first() == Some(&variant));
-    let flags = match (rows.next(), rows.next()) {
-        (Some(fields), None) => fields.get(2).copied().unwrap_or(""),
+        .enumerate()
+        .map(|(index, line)| (index + 1, line.split_whitespace().collect::<Vec<_>>()))
+        .filter(|(_, fields)| fields.first() == Some(&variant));
+    let (line, fields) = match (rows.next(), rows.next()) {
+        (Some(row), None) => row,
         (Some(_), Some(_)) => fail(&format!("Variant {variant} is listed more than once in {table}")),
-        (None, _) => "",
+        (None, _) => fail(&format!("Variant {variant} is not present in {table}")),
     };
-    if flags.is_empty() {
-        fail(&format!("Variant {variant} is not present in {table}"));
+    let row = format!("{table}:{line}");
+
+    let [_, arch, flags] = fields[..] else {
+        fail(&format!("{row}: expected 3 fields (variant, architecture, features), found {}", fields.len()));
+    };
+    if arch != VARIANT_ARCH {
+        fail(&format!("{row}: variant {variant} is for {arch}, but variant builds support only {VARIANT_ARCH}"));
+    }
+    if let Some(name) = flags.split(',').find(|name| !is_feature_name(name)) {
+        fail(&format!("{row}: invalid feature name {name:?} in {flags}"));
     }
     flags.to_owned()
 }
@@ -67,9 +88,11 @@ fn main() {
     }
 
     if let Some(variant) = setting("ISA_VARIANT") {
+        // The checker uses the x86-64 syscall ABI, which x32 does not.
         let arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap();
-        if arch != "x86_64" {
-            fail(&format!("Variant builds are not supported on {arch}"));
+        let pointer_width = env::var("CARGO_CFG_TARGET_POINTER_WIDTH").unwrap();
+        if arch != "x86_64" || pointer_width != "64" {
+            fail(&format!("Variant builds are not supported on {arch} with {pointer_width}-bit pointers"));
         }
         let table = setting("ISA_VARIANTTABLE").unwrap_or_else(|| "/usr/share/dpkg/varianttable".to_owned());
         println!("cargo::rerun-if-changed={table}");

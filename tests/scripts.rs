@@ -10,6 +10,7 @@
 //! table, so they do not depend on dpkg's contents.
 
 use std::env;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -29,24 +30,29 @@ fn test_table() -> PathBuf {
     source_dir().join("tests/varianttable")
 }
 
-/// Build the release binaries with settings into their own target directory,
-/// and return the directory containing them.
-fn build(name: &str, settings: &[(&str, &Path)]) -> PathBuf {
-    let target_dir = work_dir(name).join("target");
+/// A command to build the release binaries with settings into a target
+/// directory of their own.
+fn build_command(name: &str, settings: &[(&str, &Path)]) -> Command {
     let mut command = Command::new(env::var_os("CARGO").unwrap_or("cargo".into()));
 
     command.args(["build", "--release", "--offline", "--manifest-path"]);
     command.arg(source_dir().join("Cargo.toml"));
-    command.env("CARGO_TARGET_DIR", &target_dir);
+    command.env("CARGO_TARGET_DIR", work_dir(name).join("target"));
     for variable in TEST_SETTINGS {
         command.env_remove(variable);
     }
     for (variable, value) in settings {
         command.env(variable, value);
     }
-    let status = command.status().unwrap();
+    command
+}
+
+/// Build the release binaries with settings, and return the directory
+/// containing them.
+fn build(name: &str, settings: &[(&str, &Path)]) -> PathBuf {
+    let status = build_command(name, settings).status().unwrap();
     assert!(status.success(), "building the {name} configuration failed");
-    target_dir.join("release")
+    work_dir(name).join("target/release")
 }
 
 fn run(script: &str, args: &[&Path]) {
@@ -101,7 +107,7 @@ fn variant() {
         ("ISA_PROC_DIR", &root.join("proc")),
         ("ISA_TEST_EXIT_ON_HALT", Path::new("1")),
     ]);
-    let table = std::fs::read_to_string(test_table()).unwrap();
+    let table = fs::read_to_string(test_table()).unwrap();
     let flags = table
         .lines()
         .map(|line| line.split_whitespace().collect::<Vec<_>>())
@@ -118,4 +124,36 @@ fn check() {
     let binaries = build("check", &[("ISA_VARIANT", Path::new("")), ("ISA_CPUINFO_PATH", &root.join("cpuinfo"))]);
 
     run("run-check.sh", &[&binaries.join("isa-check"), &root, &test_table()]);
+}
+
+/// A variant build fails, naming the problem, rather than embedding
+/// requirements that the checker could never satisfy.
+#[test]
+#[cfg(target_arch = "x86_64")]
+fn rejected_tables() {
+    let root = work_dir("rejected");
+    let cases = [
+        ("amd64v3 amd64 lm,,avx2\n", "invalid feature name \"\""),
+        ("amd64v3 amd64 lm,avx2,\n", "invalid feature name \"\""),
+        ("amd64v3 amd64 lm,AVX2\n", "invalid feature name \"AVX2\""),
+        ("amd64v3 amd64 lm,sse4.1\n", "invalid feature name \"sse4.1\""),
+        ("amd64v3 arm64 lm\n", "variant amd64v3 is for arm64"),
+        ("amd64v3 amd64\n", "expected 3 fields"),
+        ("amd64v3 amd64 lm avx2\n", "expected 3 fields"),
+        ("amd64v3 amd64 lm\namd64v3 amd64 lm\n", "listed more than once"),
+        ("amd64v2 amd64 lm\n", "not present"),
+    ];
+
+    fs::create_dir_all(&root).unwrap();
+    for (index, (contents, message)) in cases.iter().enumerate() {
+        let table = root.join(format!("table{index}"));
+        fs::write(&table, contents).unwrap();
+
+        let output = build_command("rejected", &[("ISA_VARIANT", Path::new("amd64v3")), ("ISA_VARIANTTABLE", &table)])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{contents:?} was accepted");
+        assert!(stderr.contains(message), "{contents:?} did not report {message:?}:\n{stderr}");
+    }
 }
