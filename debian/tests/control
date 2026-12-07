@@ -1,0 +1,16 @@
+Tests:
+ check,
+Depends:
+ isa-check,
+
+Tests:
+ boot,
+Architecture: amd64
+Restrictions:
+ allow-stderr,
+ needs-root,
+Depends:
+ dracut-test,
+ isa-preflight,
+ squashfs-tools,
+ @builddeps@,

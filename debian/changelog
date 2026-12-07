@@ -1,0 +1,5 @@
+isa-check (0.1ubuntu) UNRELEASED; urgency=medium
+
+  * Initial release. (LP: #2191521)
+
+ -- Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>  Fri, 06 Nov 2026 00:00:00 +0000
